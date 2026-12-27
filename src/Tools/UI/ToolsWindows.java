@@ -1,7 +1,6 @@
 package Tools.UI;
 
 import Tools.OvulamTools;
-import Tools.ResourcesCalculator;
 import Tools.UI.ShortcutsSchematics.ShortcutsSchematicsTable;
 import arc.Core;
 import arc.Events;
@@ -27,7 +26,6 @@ public class ToolsWindows {
     boolean hide = Core.settings.getBool("是否默认收起快捷蓝图表"), drag, inited;
     final int maxHeight = Core.graphics.getHeight() / 2;
 
-    ResourcesCalculator resourcesCalculator = new ResourcesCalculator();
     ShortcutsSchematicsTable schematicsTable;
     //public ReadjustDialog readjustDialog = new ReadjustDialog();
 
@@ -49,14 +47,12 @@ public class ToolsWindows {
             Seq<Table> tableSeq;
 
             Table allSchematicsTable = new Table();
-            Table sensorOresTable = new Table(Tex.pane);
             Table buttonsTable = new Table(Tex.pane);
-            Table scriptsTable = new Table();
             Table rulesHintTable = new Table(Tex.pane);
             updaterTable = new Table(Tex.pane);
 
-            tableSeq = Seq.with(allSchematicsTable, sensorOresTable, buttonsTable,
-                    scriptsTable, rulesHintTable, updaterTable);
+            tableSeq = Seq.with(allSchematicsTable, buttonsTable,
+                    rulesHintTable, updaterTable);
 
             rebuild = () -> {
                 tableSeq.each(Group::clearChildren);
@@ -64,15 +60,9 @@ public class ToolsWindows {
 
                 //------------------快捷蓝图表------------------
                 schematicsTable = new ShortcutsSchematicsTable(allSchematicsTable);
-                //-----------------矿物计算器表------------------
-                sensorOresTable.defaults().width(width);
-                new SensorOresTables(sensorOresTable, resourcesCalculator);
                 //------------------功能按钮表------------------
                 buttonsTable.defaults().width(width);
                 new ButtonsTable(buttonsTable);
-                //--------------------地蓝辅助器表---------------
-                scriptsTable.defaults().width(width);
-                new SchematicAuxiliaryTable(scriptsTable);
                 //--------------------规则提示表----------------
                 rulesHintTable.defaults().width(width);
                 hint = new RulesHintTable(rulesHintTable);
@@ -94,8 +84,6 @@ public class ToolsWindows {
 
                 if (is(Mode.schematics)) interfactStack.add(allSchematicsTable);
                 else if (is(Mode.buttons)) interfactStack.add(buttonsTable);
-                else if (is(Mode.ores)) interfactStack.add(sensorOresTable);
-                else if (is(Mode.scripts)) interfactStack.add(scriptsTable);
                 else if (is(Mode.rules)) interfactStack.add(rulesHintTable);
                 else if (is(Mode.update)) interfactStack.add(updaterTable);
             });
@@ -132,9 +120,7 @@ public class ToolsWindows {
                 optionTable.add(draggable);
 
                 addOptionButton(optionTable, Icon.list, Mode.buttons);
-                addOptionButton(optionTable, Icon.zoom, Mode.ores);
                 //optionTable.button(Icon.filters, Styles.clearNonei, () -> readjustDialog.show());
-                addOptionButton(optionTable, Icon.save, Mode.scripts);
 //                addOptionButton(optionTable, Icon.github, Mode.update).update(b -> {
 //                    b.setDisabled(!UpdaterTable.hasBuild);
 //                    b.forEach(e -> e.setColor(UpdaterTable.hasBuild ? Color.white : Color.gray));
@@ -158,12 +144,6 @@ public class ToolsWindows {
             }
 
             inited = true;
-        });
-
-        Events.on(EventType.TapEvent.class, e -> {
-            if (is(Mode.ores)) {
-                resourcesCalculator.sensorOres(e.tile, () -> true);
-            }
         });
 
         Events.on(OvulamTools.TableChangeEvent.class, e -> {
@@ -232,6 +212,6 @@ public class ToolsWindows {
     }
 
     public enum Mode{
-        schematics, buttons, ores, scripts, rules, update
+        schematics, buttons, rules, update
     }
 }

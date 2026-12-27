@@ -19,13 +19,11 @@ buildscript{
 
 plugins{
     java
-    id("com.github.GglLfr.EntityAnno") apply false
 }
 
 val arcVersion: String by project
 val mindustryVersion: String by project
 val mindustryBEVersion: String by project
-val entVersion: String by project
 
 val modName: String by project
 val modArtifact: String by project
@@ -45,10 +43,6 @@ fun mindustry(module: String): String{
     return "com.github.Anuken.Mindustry$module:$mindustryVersion"
 }
 
-fun entity(module: String): String{
-    return "com.github.GglLfr.EntityAnno$module:$entVersion"
-}
-
 allprojects{
     apply(plugin = "java")
     sourceSets["main"].java.setSrcDirs(listOf(layout.projectDirectory.dir("src")))
@@ -64,25 +58,19 @@ allprojects{
         }
     }
 
-    dependencies{
-        // Downgrade Java 9+ syntax into being available in Java 8.
-        annotationProcessor(entity(":downgrader"))
-    }
-
     repositories{
         // Necessary Maven repositories to pull dependencies from.
         mavenCentral()
         maven("https://oss.sonatype.org/content/repositories/snapshots/")
         maven("https://oss.sonatype.org/content/repositories/releases/")
-        maven("https://raw.githubusercontent.com/GglLfr/EntityAnnoMaven/main")
-
         if(!useJitpack) maven("https://raw.githubusercontent.com/Zelaux/MindustryRepo/master/repository")
         maven("https://jitpack.io")
     }
 
     tasks.withType<JavaCompile>().configureEach{
-        // Use Java 17+ syntax, but target Java 8 bytecode version.
+        // Java 17 source and bytecode.
         sourceCompatibility = "17"
+        targetCompatibility = "17"
         options.apply{
             compilerArgs.add("-Xlint:-options")
 
@@ -93,22 +81,7 @@ allprojects{
 }
 
 project(":"){
-//    apply(plugin = "com.github.GglLfr.EntityAnno")
-//    configure<EntityAnnoExtension>{
-//        modName = project.properties["modName"].toString()
-//        mindustryVersion = project.properties[if(useJitpack) "mindustryBEVersion" else "mindustryVersion"].toString()
-//        isJitpack = useJitpack
-//        revisionDir = layout.projectDirectory.dir("revisions").asFile
-//        fetchPackage = modFetch
-//        genSrcPackage = modGenSrc
-//        genPackage = modGen
-//    }
-
     dependencies{
-        // Use the entity generation annotation processor.
-        compileOnly(entity(":entity"))
-        //add("kapt", entity(":entity"))
-
         compileOnly(mindustry(":core"))
         compileOnly(arc(":arc-core"))
     }
@@ -164,7 +137,7 @@ project(":"){
             providers.exec{
                 // Find Android SDK root.
                 val sdkRoot = File(
-                    OS.env("ANDROID_SDK_ROOT") ?: OS.env("ANDROID_HOME") ?:
+                    OS.env("ANDROID_SDK_ROOT") ?: OS.env("ANDROID_HOME"),
                     throw IllegalStateException("Neither `ANDROID_SDK_ROOT` nor `ANDROID_HOME` is set.")
                 )
 

@@ -60,13 +60,18 @@ import mindustry.world.meta.BlockStatus;
 
 import java.util.Arrays;
 
-import static Tools.type.SchematicPlacer.canReplace;
 import static arc.Core.*;
 import static mindustry.Vars.*;
 import static mindustry.world.meta.BlockFlag.*;
 import static mindustry.world.meta.BlockFlag.drill;
 
 public class ButtonsTable {
+    private static boolean canReplace(BuildPlan plan, Tile check) {
+        return (plan.block.canReplace(check.block()) ||
+            plan.build() instanceof ConstructBlock.ConstructBuild c && c.current == plan.block) &&
+            plan.bounds(Tmp.r2).grow(0.01f).contains(check.block().bounds(check.centerX(), check.centerY(), Tmp.r3));
+    }
+
     FunctionButton lastChecked;
 
     private final FunctionButton[] functionButtons = new FunctionButton[]{
@@ -386,12 +391,15 @@ public class ButtonsTable {
                         
                         Draw.z(Layer.fogOfWar + 4);
                         commands.each((v, us) -> {
+                            if(v == null || us == null){
+                                return;
+                            }
+
                             us.removeAll(u -> !u.isAdded());
                             if(us.isEmpty()){
                                 commands.remove(v);
                                 return;
                             }
-                            if(us.size == 0)return;
 
                             float mindst = Float.MAX_VALUE;
                             CoreBlock.CoreBuild closest = null;
@@ -503,20 +511,14 @@ public class ButtonsTable {
                     Seq<Vec2> targets = new Seq<>();
 
                     Groups.unit.each(u -> {
-                        if(u.team != Vars.player.team() &&
-                                u.controller() instanceof CommandAI c && c.targetPos != null){
+                        if(u.team != Vars.player.team() && u.controller() instanceof CommandAI c && c.targetPos != null){
                             Vec2 key = targets.find(v -> v.equals(c.targetPos));
                             if(key != null){
-                                if(commands.get(key).contains(u)){
-
-                                }else {
-                                    commands.get(key).add(u);
-                                }
+                                commands.get(key).add(u);
                             }else {
                                 Vec2 v = new Vec2(c.targetPos);
                                 targets.add(v);
-                                commands.put(v, new Seq<>());
-                                commands.get(v).add(u);
+                                commands.put(v, Seq.with(u));
                             }
                         }
                     });
@@ -900,6 +902,9 @@ public class ButtonsTable {
                 }
             },
 
+
+            new FunctionButton("连续放置", Icon.grid, () -> new Tools.MacroDialog(true).show(), null),
+            new FunctionButton("蓝图宏", Icon.copy, () -> new Tools.MacroDialog().show(), null),
 
 //            new FunctionButton("坠落伤害测试器", Icon.link) {
 //                float total;

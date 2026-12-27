@@ -4,17 +4,14 @@ import Tools.UI.ToolsWindows;
 import Tools.copy.ClientPathfinder;
 import arc.Core;
 import arc.Events;
-import arc.files.Fi;
 import arc.scene.Group;
 import arc.scene.event.Touchable;
 import arc.scene.ui.layout.WidgetGroup;
-import mindustry.Vars;
 import mindustry.content.Planets;
 import mindustry.content.UnitTypes;
 import mindustry.entities.bullet.LaserBulletType;
 import mindustry.gen.Icon;
 import mindustry.mod.Mod;
-import mindustry.mod.Mods;
 import mindustry.ui.dialogs.SettingsMenuDialog;
 
 import static mindustry.Vars.*;
@@ -29,7 +26,13 @@ public class OvulamTools extends Mod{
 
     @Override
     public void init(){
+        if(!headless) new PlacementMacros();
         ui.settings.addCategory("工具箱设置", Icon.chartBar, st -> {
+            st.pref(new SettingsMenuDialog.SettingsTable.Setting("放置宏管理"){
+                public void add(SettingsMenuDialog.SettingsTable table){
+                    table.button(name, Icon.copy, () -> new MacroDialog().show()).height(54).growX().row();
+                }
+            });
             st.checkPref("禁用弹药范围显示, 重启生效", false);
             st.checkPref("详细溅射范围", false);
             st.checkPref("显示伤害数值", true);
@@ -78,26 +81,14 @@ public class OvulamTools extends Mod{
                 return i + "秒";
             });
             st.checkPref("蓝图表在禁用蓝图的地图中禁用", true);
+            st.checkPref(PlacementMacros.disableSchematics, true);
+            st.checkPref(PlacementMacros.disableDrag, true);
             st.checkPref("蓝图物品需求计入核心", false);
             st.checkPref("保存设定的工具表的位置", true);
             st.checkPref("是否默认收起快捷蓝图表", false);
-            st.checkPref("是否下次重启加入飙车示例文件, 会自动关闭", true);
         });
 
         if(!Core.settings.getBool("禁用弹药范围显示, 重启生效"))new ShowShowSheRange();
-
-        if(Core.settings.getBool("是否下次重启加入飙车示例文件", true)){
-            Fi fi = Vars.dataDirectory.child("mods").child("SchematicAuxiliary");
-            if(!fi.exists() || !fi.isDirectory()){
-                fi.file().mkdir();
-
-                Fi sl = thisMod().root.child("飙车示例.json");
-                if(!fi.child("飙车示例.json").exists() && sl.exists()){
-                    sl.copyTo(fi);
-                }
-            }
-            Core.settings.put("是否下次重启加入飙车示例文件", false);
-        }
 
         if(!Core.settings.getBool("禁用快捷蓝图表, 重启生效")){
             buttonGroup = new WidgetGroup();
@@ -114,10 +105,6 @@ public class OvulamTools extends Mod{
             //ReadjustDialog.applySettings();
         }
 
-    }
-
-    public Mods.LoadedMod thisMod(){
-        return mods.getMod(OvulamTools.class);
     }
 
     public static int compareVersions(String current, String lastest) {
@@ -143,9 +130,8 @@ public class OvulamTools extends Mod{
 
     private final String[] displayNames = {
         "致敬传奇球状闪电j8n", "9527的服务器为什么总会换9527的图?",
-        "666666说:666666", "一键自动飙车", "原版代码搬运工",
+        "666666说:666666", "原版代码搬运工",
         "这个模组被EOD的病毒传染了!", "按F8自动下载原神",
-        "[gray]9527[scarlet]飙车[brown]大奋[violet]正[acid]版[yellow]授[red]权",
         "不允许使用蓝图(库)跟我快捷蓝图表有什么关系"
     };
 
