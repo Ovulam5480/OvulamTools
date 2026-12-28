@@ -26,6 +26,7 @@ final class DragMacros {
         horizontalEnd("带桥 · 横向收尾"), verticalEnd("带桥 · 纵向收尾"),
         routerHorizontal("双元件＋路由器 · 横向收尾"), routerVertical("双元件＋路由器 · 纵向收尾"),
         drillHorizontal("钻阵 · 横向优先"), drillVertical("钻阵 · 纵向优先"),
+        largeDry("钻阵 · 直接开采"), largeWet("钻阵 · 水冷开采"),
         waterH("横向 · ≥100%"), waterV("纵向 · ≥100%"),
         bestWaterH("横向 · 最高效率"), bestWaterV("纵向 · 最高效率"),
         nodeLine("鼠标侧长边直线"), pumpLine("机械泵 · 短边汇流"),
@@ -58,6 +59,7 @@ final class DragMacros {
             if(this == pumpLine) return b != null && (b == Blocks.conduit || b == Blocks.mechanicalPump);
             if(this == waterH || this == waterV || this == bestWaterH || this == bestWaterV)
                 return b != null && b == Blocks.waterExtractor;
+            if(this == largeDry || this == largeWet) return b == Blocks.laserDrill || b == Blocks.blastDrill;
             if(this == drillHorizontal || this == drillVertical){
                 return b != null && (b == Blocks.mechanicalDrill || b == Blocks.pneumaticDrill);
             }
@@ -75,7 +77,7 @@ final class DragMacros {
 
     static boolean supports(Block b){
         return Mode.fill.supports(b) || Mode.checker.supports(b) || Mode.horizontalEnd.supports(b) || Mode.routerHorizontal.supports(b)
-            || Mode.drillHorizontal.supports(b) || Mode.waterH.supports(b) || Mode.nodeLine.supports(b)
+            || Mode.largeDry.supports(b) || Mode.drillHorizontal.supports(b) || Mode.waterH.supports(b) || Mode.nodeLine.supports(b)
             || Mode.pumpLine.supports(b) || Mode.shore.supports(b) || Mode.curved.supports(b) || Mode.bore.supports(b)
             || Mode.thermal.supports(b) || Mode.tankH.supports(b) || Mode.steamHorizontal.supports(b);
     }
@@ -221,6 +223,8 @@ final class DragMacros {
     static boolean generate(Seq<BuildPlan> plans, Block block, Mode mode,
                             int x, int y, int tx, int ty, int rotation){
         plans.clear();
+        if(mode == Mode.largeDry || mode == Mode.largeWet)
+            return LargeDrillLayout.generate(plans,block,x,y,tx,ty,mode == Mode.largeWet,limit);
         if(mode == Mode.steamHorizontal || mode == Mode.steamVertical)
             return SteamLayout.generate(plans,x,y,tx,ty,mode == Mode.steamHorizontal,limit,SteamLayout::free);
         if(mode == Mode.tankH || mode == Mode.tankV)

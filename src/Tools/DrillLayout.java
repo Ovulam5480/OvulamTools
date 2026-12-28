@@ -35,7 +35,7 @@ final class DrillLayout {
         for(Item item : drops){
             if(item == null || item == best) continue;
             int n = 0, mask = 0;
-            for(int i = 0; i < 4; i++) if(drops[i] == item){
+            for(int i = 0; i < drops.length; i++) if(drops[i] == item){
                 n++;
                 mask |= 1 << i;
             }

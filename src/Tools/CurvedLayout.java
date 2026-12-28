@@ -3,6 +3,7 @@ package Tools;
 import arc.struct.Seq;
 import mindustry.entities.units.BuildPlan;
 import mindustry.world.Tile;
+import mindustry.world.blocks.distribution.Duct;
 import mindustry.world.blocks.power.BeamNode;
 import mindustry.world.blocks.production.WallCrafter;
 import mindustry.world.blocks.production.BeamDrill;
@@ -87,6 +88,8 @@ final class CurvedLayout {
             }
         }
         map.solve(limit);
+        map.splitOutputs(limit, (bore && !gas ? 0.9f : 1f) * 60f / ((Duct)duct).speed,
+            bore ? 60f / drill.drillTime * (gas ? drill.optionalBoostIntensity : 1f) : 60f / mill.drillTime);
         for(BuildPlan plan:map.best){
             plan.x+=left; plan.y+=bottom; plan.animScale=1f;
             plans.add(plan);
@@ -94,6 +97,643 @@ final class CurvedLayout {
         return true;
     }
 
+    // 路径树只向出口汇流，整棵树的输入上界也是任一子段的上界。
+    void splitOutputs(int limit,float capacity,float perHit){
+        splitOnly(limit,capacity,perHit);
+        if(gas && winning!=null) infill(limit,capacity,perHit);
+        if(best.any()) trunk(limit);
+    }
+
+    // 记录实际射线落点。使用世界相对坐标，选区外的墙也可能在射程内。
+    private int oreKey(Site s,int i){
+        int r=s.rotation,k=lengths[s.p*8+2*r+i];
+        int x=s.p%w+(r==0?1:r==2?0:i)+dx[r]*k;
+        int y=s.p/w+(r==1?1:r==3?0:i)+dy[r]*k;
+        return (x<<16) ^ (y&65535);
+    }
+
+    private int fresh(Site s,Set<Integer> mined){
+        int count=0;
+        for(int i=0;i<2;i++) if(lengths[s.p*8+s.rotation*2+i]>0 && !mined.contains(oreKey(s,i))) count++;
+        return count;
+    }
+
+    private boolean adjacentOutputs(){
+        int direction=-1,min=n,max=-1,count=0;
+        for(BuildPlan b:best) if(b.block==duct && step(b.x+w*b.y,b.rotation)<0){
+            if(direction>=0 && direction!=b.rotation) return false;
+            direction=b.rotation;
+            int v=direction%2==0?b.y:b.x;
+            min=Math.min(min,v);
+            max=Math.max(max,v);
+            count++;
+        }
+        return count>0 && max-min+1==count;
+    }
+
+    // 保留已经接通的机器，尝试在剩余空间补机。每次试排重新检查三套网络。
+    private void infill(int limit,float capacity,float perHit){
+        int budget=n>3000?12:36;
+        List<Site> base=new ArrayList<>();
+        boolean[] active=new boolean[n];
+        for(BuildPlan b:best) if(b.block==plasmaBore) active[b.x+w*b.y]=true;
+        for(Site s:winning) if(active[s.p]) base.add(s);
+        if(base.isEmpty()) return;
+        while(budget>0 && rebuild(base)){
+            Set<Integer> mined=new HashSet<>();
+            int hits=0;
+            for(Site s:base){
+                hits+=s.rate;
+                for(int i=0;i<2;i++) if(lengths[s.p*8+s.rotation*2+i]>0) mined.add(oreKey(s,i));
+            }
+            List<Site> options=new ArrayList<>();
+            for(Site s:sites){
+                int p=s.p;
+                if(occupied[p]||occupied[p+1]||occupied[p+w]||occupied[p+w+1]||
+                   ray[p]||ray[p+1]||ray[p+w]||ray[p+w+1]||!sight(s,false)) continue;
+                if(fresh(s,mined)>0) options.add(s);
+            }
+            options.sort(Comparator.comparingInt((Site s)->distanceCost(s)-40*fresh(s,mined)-(int)s.rate*16));
+            Seq<BuildPlan> saved=best.copy();
+            boolean improved=false;
+            boolean aligned=adjacentOutputs();
+            Seq<BuildPlan> fallback=null;
+            List<Site> fallbackGroup=null;
+            outer: for(Site extra:options){
+                if(fallback!=null) break;
+                if(budget<=0) break;
+                List<Site> group=new ArrayList<>(base);
+                group.add(extra);
+                if(!rebuild(group)) continue;
+                for(int trial:new int[]{17,2,27,1}){
+                    if(budget--<=0) break outer;
+                    score=hits+extra.rate;
+                    bestDistance=Integer.MAX_VALUE;
+                    best.clear();
+                    route(new ArrayList<>(group),trial,limit);
+                    if(best.isEmpty()) continue;
+                    splitOnly(limit,capacity,perHit);
+                    if(best.count(b->b.block==plasmaBore)!=group.size()) continue;
+                    if(aligned && !adjacentOutputs()){
+                        if(fallback==null){
+                            fallback=best.copy();
+                            fallbackGroup=group;
+                        }
+                        continue;
+                    }
+                    base=group;
+                    improved=true;
+                    break outer;
+                }
+            }
+            if(!improved){
+                best.clear();
+                if(fallback!=null){
+                    best.addAll(fallback);
+                    base=fallbackGroup;
+                    continue;
+                }
+                best.addAll(saved);
+                break;
+            }
+        }
+        winning=base;
+    }
+
+    // 从最后一个进料或汇流点往后重排。保留每台机器接触的全部管道。
+    private void trunk(int limit){
+        if(best.count(b->b.block==duct && step(b.x+w*b.y,b.rotation)<0)<2) return;
+        BuildPlan[] grid=new BuildPlan[n];
+        int[] incoming=new int[n];
+        boolean[] free=pipe.clone();
+        List<Integer> roots=new ArrayList<>();
+        for(BuildPlan b:best){
+            int p=b.x+w*b.y;
+            grid[p]=b;
+            if(b.block==duct){
+                int q=step(p,b.rotation);
+                if(q<0) roots.add(p);
+                else incoming[q]++;
+            }else{
+                b.block.iterateTaken(b.x,b.y,(x,y)->free[x+w*y]=false);
+                if(b.block==plasmaBore || b.block==cliffCrusher) for(int i=0;i<8;i++){
+                    int q=edge(p,i);
+                    if(q>=0) free[q]=false;
+                }
+            }
+        }
+        // 紧贴机器、直接向框外输出的短支路不强行穿越整个采矿区。
+        roots.removeIf(p->p!=exit && !free[p] && Math.abs(p%w-exit%w)+Math.abs(p/w-exit/w)>roots.size());
+        int lanes=roots.size();
+        if(lanes<2) return;
+        boolean[] tail=new boolean[n];
+        List<Integer> taps=new ArrayList<>();
+        for(int p:roots){
+            while(incoming[p]==1 && free[p]){
+                int prev=-1;
+                for(int d=0;d<4;d++){
+                    int q=step(p,d);
+                    if(q>=0 && grid[q]!=null && grid[q].block==duct && step(q,grid[q].rotation)==p) prev=q;
+                }
+                if(prev<0) return;
+                tail[p]=true;
+                p=prev;
+            }
+            taps.add(p);
+        }
+        Seq<BuildPlan> fixed=new Seq<>();
+        int oldLength=0;
+        for(BuildPlan b:best){
+            int p=b.x+w*b.y;
+            if(tail[p]){oldLength++;continue;}
+            free[p]=false;
+            if(b.block!=duct || !taps.contains(p)) fixed.add(b);
+        }
+        Seq<BuildPlan> original=new Seq<>();
+        for(BuildPlan b:best) if(b.block==duct && (tail[b.x+w*b.y]||taps.contains(b.x+w*b.y))) original.add(b);
+        int bestValue=trunkValue(original,lanes,oldLength);
+        Seq<BuildPlan> choice=null;
+        int[] prev=new int[n];
+        for(int dir:new int[]{exit%w==0?2:0,exit/w==0?3:1}){
+            int across=dir%2==0?(exit/w==0?1:3):(exit%w==0?0:2);
+            int side=dx[across]+w*dy[across], back=-dx[dir]-w*dy[dir];
+            int span=dir%2==0?h:w, depth=dir%2==0?w:h;
+            if(span<lanes || depth<=lanes) continue;
+            taps.sort(Comparator.comparingInt(p->axis(p,across)));
+            int[] depths=taps.stream().mapToInt(p->axis(p,dir)).sorted().toArray();
+            // 在采矿群各支路的投影附近尝试公共转折位置，允许支路先远离出口。
+            Set<Integer> bends=new LinkedHashSet<>();
+            for(int k=0;k<=Math.min(lanes-1,5);k++){
+                int v=depths[k*(lanes-1)/Math.min(lanes-1,5)];
+                bends.add(v-1); bends.add(v+1);
+            }
+            bends.add(lanes);
+            for(int j=0;j<Math.min(8,depth);j++) bends.add(depths[0]-j);
+            for(int j=1;j<=4;j++) bends.add(depth*j/5);
+            for(int bend:bends) for(int order=0;order<2;order++){
+                if(bend<lanes-1 || bend>=depth) continue;
+                boolean[] open=free.clone();
+                Seq<BuildPlan> added=new Seq<>();
+                boolean ok=true;
+                // 各条线先预留并排直段，内侧依次提前一格转弯。
+                for(int i=0;i<lanes && ok;i++) for(int j=0;j<bend-i;j++){
+                    int p=exit+i*side+j*back;
+                    if(!open[p]){ok=false;break;}
+                    open[p]=false;
+                    added.add(new BuildPlan(p%w,p/w,dir,duct));
+                }
+                for(int slot=0;slot<lanes && ok;slot++){
+                    int i=order==0?slot:lanes-1-slot;
+                    int tap=taps.get(i), target=exit+i*side+(bend-i)*back;
+                    if(!open[target] && target!=tap){ok=false;break;}
+                    // 从转折点向外扩展，优先沿相邻管道延伸，找不到直路再绕行。
+                    Arrays.fill(prev,-1);
+                    prev[target]=target;
+                    queue[0]=target;
+                    for(int a=0,b=1;a<b && prev[tap]<0;a++){
+                        int p=queue[a];
+                        for(int k=0;k<4;k++){
+                            int d=switch(k){case 0->across;case 1->(dir+2)%4;case 2->dir;default->(across+2)%4;};
+                            int q=step(p,d);
+                            if(q<0 || prev[q]>=0 || (!open[q]&&q!=tap)) continue;
+                            prev[q]=p;
+                            queue[b++]=q;
+                        }
+                    }
+                    if(prev[tap]<0){ok=false;break;}
+                    for(int p=tap;;p=prev[p]){
+                        int r=dir;
+                        if(p!=target) for(int d=0;d<4;d++) if(step(p,d)==prev[p]) r=d;
+                        added.add(new BuildPlan(p%w,p/w,r,duct));
+                        open[p]=false;
+                        if(p==target) break;
+                    }
+                }
+                if(!ok || fixed.size+added.size>limit || added.size-lanes>oldLength+Math.max(8,oldLength/5)) continue;
+                int value=trunkValue(added,lanes,added.size-lanes)-6*Math.max(0,added.size-lanes-oldLength);
+                if(value>bestValue){choice=added;bestValue=value;}
+            }
+        }
+        if(choice!=null){best.clear();best.addAll(fixed);best.addAll(choice);}
+    }
+
+    private int axis(int p,int d){
+        return d%2==0?Math.abs(p%w-exit%w):Math.abs(p/w-exit/w);
+    }
+
+    private int trunkValue(Seq<BuildPlan> plans,int lanes,int length){
+        Arrays.fill(parent,-1);
+        for(BuildPlan b:plans) if(b.block==duct) parent[b.x+w*b.y]=b.rotation;
+        int value=-length*6;
+        for(BuildPlan b:plans) if(b.block==duct){
+            int p=b.x+w*b.y,d=b.rotation,q=step(p,(d+1)%4);
+            if(q>=0 && parent[q]==d) value+=3;
+        }
+        int longest=0;
+        for(int d=0;d<4;d++) if(step(exit,d)<0){
+            int across=d%2==0?(exit/w==0?1:3):(exit%w==0?0:2);
+            int run=n,p=exit;
+            for(int i=0;i<lanes;i++){
+                int len=0;
+                for(int q=p;q>=0&&parent[q]==d;q=step(q,(d+2)%4)) len++;
+                run=Math.min(run,len);
+                if(run==0) break;
+                p=step(p,across);
+            }
+            longest=Math.max(longest,run);
+        }
+        return value+(longest>0?n*8+longest*lanes*2:0);
+    }
+
+
+    private void splitOnly(int limit,float capacity,float perHit){
+        if(winning==null) return;
+        float total=0;
+        float largest=0;
+        for(Site s:winning){
+            total+=s.rate*perHit;
+            largest=Math.max(largest,s.rate*perHit);
+        }
+        // 粉碎机允许最后一台跨过上限。
+        if(total<=capacity+0.00001f || !bore && total-largest<capacity-0.00001f) return;
+        float[] rates=new float[n];
+        for(Site s:winning) rates[s.p]=s.rate*perHit;
+        new Outputs(rates,capacity,limit).plan(total);
+    }
+
+    private final class Outputs {
+        final float[] rates;
+        final float cap;
+        final int limit;
+        final boolean[] open=pipe.clone(), served=new boolean[n];
+        final int[] owner=new int[n], stamp=new int[n], group=new int[n], dist=new int[n];
+        final int[] contacts=new int[n], path=new int[n];
+        int serial, line, count, length;
+        float load, delivered;
+        Seq<BuildPlan> routes=new Seq<>();
+
+        Outputs(float[] rates,float cap,int limit){
+            this.rates=rates;
+            this.cap=cap;
+            this.limit=limit;
+            Arrays.fill(owner,-1);
+            for(BuildPlan b:best){
+                if(b.block==duct) continue;
+                b.block.iterateTaken(b.x,b.y,(x,y)->{
+                    int p=x+w*y;
+                    open[p]=false;
+                    if(rates[b.x+w*b.y]>0) owner[p]=b.x+w*b.y;
+                });
+            }
+        }
+
+        int outlet(int direction,int index){
+            if(direction%2==0) return index<h?exit+index*(exit/w==0?w:-w):-1;
+            return index<w?exit+index*(exit%w==0?1:-1):-1;
+        }
+
+        // 同一边逐条开出口，先向内直走，到达采矿区后才向支路扩展。
+        int straightEnd(int root,int direction,int depth,int trial){
+            if(root<0 || !open[root]) return -1;
+            Arrays.fill(parent,-1);
+            int tip=root;
+            parent[root]=-2;
+            for(int j=1;j<depth && !touches(tip);j++){
+                int q=step(tip,(direction+2)%4);
+                if(q<0||!open[q]) break;
+                parent[q]=tip;
+                tip=q;
+            }
+            queue[0]=tip;
+            for(int head=0,tail=1;head<tail;head++){
+                int p=queue[head];
+                if(touches(p)) return p;
+                for(int d=0;d<4;d++){
+                    int q=step(p,(direction+2+(trial%2==0?d:4-d))%4);
+                    if(q<0||!open[q]||parent[q]!=-1) continue;
+                    queue[tail++]=q;
+                    parent[q]=p;
+                }
+            }
+            return -1;
+        }
+
+        int trunkDepth(int direction){
+            int depth=direction%2==0?w:h;
+            for(Site s:winning){
+                int gap=switch(direction){
+                    case 0 -> w-2-s.p%w;
+                    case 1 -> h-2-s.p/w;
+                    case 2 -> s.p%w;
+                    default -> s.p/w;
+                };
+                depth=Math.min(depth,gap);
+            }
+            return Math.max(1,depth);
+        }
+
+        // 优先全部并排，其次按相邻线路数与公共直管长度的乘积比较。
+        int parallelScore(int lines){
+            if(lines<2) return 0;
+            Arrays.fill(dist,-1);
+            for(BuildPlan b:routes) dist[b.x+b.y*w]=b.rotation;
+            int bestRun=0;
+            for(int d=0;d<4;d++){
+                if(step(exit,d)>=0) continue;
+                int run=Math.max(w,h);
+                for(int i=0;i<lines && run>0;i++){
+                    int p=outlet(d,i),len=0;
+                    while(p>=0 && len<run && (p==exit&&dist[p]>=0||dist[p]==d)){
+                        len++;
+                        p=step(p,(d+2)%4);
+                    }
+                    run=len;
+                    if(i>0 && run>0) bestRun=Math.max(bestRun,(i+1==lines?n:0)+(i+1)*run);
+                }
+
+            }
+            return bestRun;
+        }
+
+        // 只重排采矿区以外的尾段。保留紧贴机器的一格，避免改变侧向进料。
+        int depthAt(int p,int d){
+            return d%2==0?Math.abs(p%w-exit%w):Math.abs(p/w-exit/w);
+        }
+
+        boolean bundle(int d,int lines,boolean[] available,int budget,int oldRun){
+            int depth=trunkDepth(d)-1;
+            if(depth*lines<=oldRun%n || lines<2) return false;
+            int inward=(d+2)%4;
+            int across=d%2==0?(exit/w==0?1:3):(exit%w==0?0:2);
+            int along=dx[inward]+dy[inward]*w;
+            int side=dx[across]+dy[across]*w;
+            int span=d%2==0?h:w;
+            Arrays.fill(dist,-1);
+            for(BuildPlan b:routes){
+                int p=b.x+w*b.y;
+                dist[p]=b.rotation;
+            }
+            int[] starts=new int[lines];
+            for(;depth*lines>oldRun%n;depth--){
+                int count=0,keep=0,external=0;
+                boolean ok=true;
+                for(BuildPlan b:routes){
+                    int p=b.x+w*b.y;
+                    if(depthAt(p,d)<depth) continue;
+                    if(step(p,b.rotation)<0) external++;
+                    keep++;
+                }
+                if(lines-external<2) return false;
+                // 切面每条线恰有一个向外的入口，禁止回流或合并。
+                for(int j=0;j<span;j++){
+                    int p=exit+depth*along+j*side;
+                    if(dist[p-along]==inward){ok=false;break;}
+                    if(dist[p]==d){
+                        if(count==lines){ok=false;break;}
+                        starts[count++]=j;
+                    }
+                }
+                if(!ok||count!=lines-external) continue;
+                int bend=depth-1,extra=0;
+                Seq<BuildPlan> tail=new Seq<>();
+                for(int i=0;i<count&&ok;i++){
+                    int j=starts[i];
+                    extra+=j-i;
+                    if(keep+count*depth+extra>budget){ok=false;break;}
+                    // 靠近鼠标侧的线路先转弯，后续线路错开一格。
+                    for(int k=depth-1;k>=0;k--){
+                        int p=exit+k*along+j*side;
+                        if(k==bend && j>i){
+                            for(;j>i;j--,p-=side){
+                                if(!available[p]){ok=false;break;}
+                                tail.add(new BuildPlan(p%w,p/w,(across+2)%4,duct));
+                            }
+                            bend--;
+                        }
+                        if(!ok||!available[p]){ok=false;break;}
+                        tail.add(new BuildPlan(p%w,p/w,d,duct));
+                    }
+                    if(j!=i) ok=false;
+                }
+                if(!ok || (count==lines?n:0)+(bend+1)*count<=oldRun) continue;
+                int depthAtCut=depth;
+                routes.removeAll(b->depthAt(b.x+w*b.y,d)<depthAtCut);
+                routes.addAll(tail);
+                return true;
+            }
+            return false;
+        }
+
+
+        void plan(float total){
+            Seq<BuildPlan> winner=null;
+            float peak=-1;
+            int bestRun=0;
+            int cost=Integer.MAX_VALUE;
+            boolean[] available=open.clone();
+            int fixed=best.count(b->b.block!=duct);
+            int normal=n>3000?2:8;
+            int xDir=exit%w==0?2:0,yDir=exit/w==0?3:1;
+            int first=trunkDepth(xDir)>=trunkDepth(yDir)?xDir:yDir;
+            for(int trial=0;trial<normal+(n>3000?6:10);trial++){
+                if(trial>=4 && trial<normal && peak>=total-0.0001f) continue;
+                int variant=trial-normal;
+                boolean constrained=variant>=(n>3000?4:8);
+                int direction=variant<0?-1:variant%4<2?(exit%w==0?2:0):(exit/w==0?3:1);
+                int edge=constrained?first:-1;
+                if(constrained) direction=-1;
+                int depth=direction<0?0:variant>=4?1:trunkDepth(direction);
+                System.arraycopy(available,0,open,0,n);
+                Arrays.fill(served,false);
+                routes.clear();
+                delivered=0;
+                int penalty=0,lines=0;
+                for(int i=0;i<Math.min(limit/6,Math.ceil(total/cap)*3+2);i++){
+                    int root=direction<0?findOutlet(trial,i,edge):outlet(direction,i);
+                    if(root<0) break;
+                    int r=root%w==0?2:0;
+                    if((root/w==0||root/w==h-1) && (root%w!=0&&root%w!=w-1||h>=w))
+                        r=root/w==0?3:1;
+                    if(direction>=0) r=direction;
+                    line++;
+                    load=0;
+                    int before=routes.size;
+                    // 从出口沿最短路径接入第一台，再从已铺设的整条线向外扩展。
+                    int end;
+                    if(direction>=0){
+                        end=straightEnd(root,direction,depth,trial);
+                        if(end<0) break;
+                    }else{
+                        end=root;
+                        while(parent[end]!=end) end=parent[end];
+                        for(int p=root,prev=-1;p>=0;){
+                            int next=p==end?-1:parent[p];
+                            parent[p]=prev;
+                            prev=p;
+                            p=next;
+                        }
+                    }
+                    if(!attach(end,r,cap)){
+                        if(direction>=0) break;
+                        open[root]=false;
+                        continue;
+                    }
+                    float target=trial%4>=2 ? Math.min(cap,Math.max(load,(total-delivered+load)/
+                        Math.max(1,(int)Math.ceil((total-delivered+load)/cap))+0.01f)) : cap;
+                    Arrays.fill(dist,Integer.MAX_VALUE);
+                    int tail=0;
+                    for(int j=before;j<routes.size;j++){
+                        BuildPlan b=routes.get(j);
+                        int p=b.x+w*b.y;
+                        queue[tail++]=p;
+                        dist[p]=0;
+                    }
+                    // 每接入一段就将它作为新的零距离起点，避免重复铺平行管道。
+                    while(tail>0){
+                        int pick=-1,nearest=Integer.MAX_VALUE;
+                        for(int head=0;head<tail;head++){
+                            int p=queue[head];
+                            for(int d=0;d<4;d++){
+                                int q=step(p,(d+trial)%4);
+                                if(q<0||!open[q]||dist[q]<=dist[p]+1) continue;
+                                dist[q]=dist[p]+1;
+                                parent[q]=p;
+                                queue[tail++]=q;
+                            }
+                        }
+                        for(int j=0;j<n;j++){
+                            int p=trial<4?j:n-1-j;
+                            if(!open[p]||dist[p]>=nearest||!touches(p)) continue;
+                            nearest=dist[p];
+                            pick=p;
+                        }
+                        if(pick<0) break;
+                        // 最近的机器若超出余量，尝试其他机器。
+                        if(!attach(pick,r,target)){
+                            boolean found=false;
+                            for(int p=0;p<n;p++) if(open[p]&&dist[p]<Integer.MAX_VALUE&&touches(p)&&attach(p,r,target)){
+                                found=true;break;
+                            }
+                            if(!found) break;
+                        }
+                        tail=0;
+                        for(int j=0;j<length;j++){
+                            dist[path[j]]=0;
+                            queue[tail++]=path[j];
+                        }
+                    }
+                    lines++;
+                    penalty+=8+2*offset(root)+Math.round(16*Math.max(0,load-cap));
+                    if(routes.size+fixed>limit || delivered>=total-0.0001f) break;
+                }
+                if(routes.size+fixed>limit||delivered<=0) continue;
+                int run=parallelScore(lines);
+                if(lines>1){
+                    if(bundle(first,lines,available,limit-fixed,run) ||
+                       bundle(first==xDir?yDir:xDir,lines,available,limit-fixed,run)){
+                        run=parallelScore(lines);
+                    }
+                }
+                int price=routes.size+penalty;
+                if(delivered<peak-0.0001f) continue;
+                if(Math.abs(delivered-peak)<0.0001f && (run<bestRun || run==bestRun&&price>=cost)) continue;
+                bestRun=run;
+                winner=new Seq<>();
+                for(BuildPlan b:best) if(b.block!=duct && (rates[b.x+w*b.y]==0||served[b.x+w*b.y])) winner.add(b);
+                winner.addAll(routes);
+                peak=delivered;
+                cost=price;
+            }
+            // 无法完整布线时，只保留有独立输出能力的机器。
+            best.clear();
+            if(winner==null) return;
+            // 角上的主管和最近的同边出口朝向一致，方便并排续接。
+            BuildPlan main=null;
+            int direction=-1, nearest=Integer.MAX_VALUE;
+            for(BuildPlan b:winner) if(b.block==duct){
+                int p=b.x+w*b.y;
+                if(p==exit) main=b;
+                else if(step(p,b.rotation)<0 && step(exit,b.rotation)<0 && offset(p)<nearest){
+                    direction=b.rotation;
+                    nearest=offset(p);
+                }
+            }
+            if(main!=null && direction>=0) main.rotation=direction;
+            best.addAll(winner);
+        }
+
+        boolean touches(int p){
+            for(int d=0;d<4;d++){
+                int q=step(p,d);
+                if(q>=0&&owner[q]>=0&&!served[owner[q]]) return true;
+            }
+            return false;
+        }
+
+        int offset(int p){
+            return Math.abs(p%w-exit%w)+Math.abs(p/w-exit/w);
+        }
+
+        int findOutlet(int trial,int index,int edge){
+            int tail=0,root=-1,price=Integer.MAX_VALUE;
+            Arrays.fill(parent,-1);
+            for(int p=0;p<n;p++) if(open[p]&&touches(p)){
+                queue[tail++]=parent[p]=p;
+                dist[p]=0;
+            }
+            for(int head=0;head<tail;head++){
+                int p=queue[head];
+                if(edge>=0?step(p,edge)<0:(p%w==0||p%w==w-1||p/w==0||p/w==h-1)){
+                    if(index==0&&p==exit) return p;
+                    int value=dist[p]+offset(p)*(trial%2==0?4:1);
+                    if(value<price){price=value;root=p;}
+                }
+                for(int d=0;d<4;d++){
+                    int q=step(p,(d+trial)%4);
+                    if(q<0||!open[q]||parent[q]>=0) continue;
+                    parent[q]=p;
+                    dist[q]=dist[p]+1;
+                    queue[tail++]=q;
+                }
+            }
+            return root;
+        }
+
+        boolean attach(int p,int rotation,float target){
+            count=length=0;
+            serial++;
+            float sum=load;
+            for(int a=p;a>=0&&open[a];a=parent[a]){
+                path[length++]=a;
+                // 侧面也可能进料。跨线相邻的机器在每条线上都预留满负载。
+                for(int d=0;d<4;d++){
+                    int q=step(a,d);
+                    if(q<0) continue;
+                    int m=owner[q];
+                    if(m<0||group[m]==line||stamp[m]==serial) continue;
+                    stamp[m]=serial;
+                    contacts[count++]=m;
+                    if(sum>=target-0.00001f) return false;
+                    sum+=rates[m];
+                    if((bore || target<cap) && sum>target+0.00001f) return false;
+                }
+            }
+            for(int i=0;i<count;i++){
+                int m=contacts[i];
+                group[m]=line;
+                if(!served[m]) delivered+=rates[m];
+                served[m]=true;
+            }
+            load=sum;
+            for(int i=0;i<length;i++){
+                int a=path[i],r=rotation;
+                open[a]=false;
+                if(parent[a]>=0) for(int d=0;d<4;d++) if(step(a,d)==parent[a]) r=d;
+                routes.add(new BuildPlan(a%w,a/w,r,duct));
+            }
+            return true;
+        }
+    }
     private int step(int p,int r){
         return neighbors[4*p+r];
     }
@@ -798,7 +1438,7 @@ final class CurvedLayout {
         }
         if(result.size<=limit && (rate>score || cost<bestDistance || cost==bestDistance && result.size<best.size)){
             bestDistance=cost;
-            if(bore){winning=new ArrayList<>(chosen);winningTrial=trial;}
+            winning=new ArrayList<>(chosen);winningTrial=trial;
             score=rate;best.clear();best.addAll(result);
         }
     }

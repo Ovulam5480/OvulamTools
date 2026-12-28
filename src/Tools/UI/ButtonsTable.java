@@ -599,76 +599,50 @@ public class ButtonsTable {
 
                 @Override
                 public void init() {
+                    Events.on(EventType.TapEvent.class, e -> {
+                        if (!checked || e.player != player || player.dead() || e.tile == null ||
+                            e.tile.build != null || state.isPaused() || Core.scene.hasDialog()) return;
+                        var handler = control.input;
+                        Unit unit = playerUnit();
+                        if (handler.config.isShown() || handler.commandMode ||
+                            handler.block != null || handler.isUsingSchematic() ||
+                            handler.isBreaking() || handler.isDroppingItem() || unit.activelyBuilding()) return;
+                        if (sameCargo(unit.stack.amount, unit.stack.item, unit.getMineResult(e.tile))) {
+                            unit.mineTile(null);
+                            Call.dropItem(unit.angleTo(e.tile));
+                        }
+                    });
+
                     update = () -> {
                         Unit unit = playerUnit();
                         CoreBlock.CoreBuild core = player.closestCore();
-
-                        if (unit == null || core == null) return;
-                        UnitType type = unit.type;
-
-                        ores.clear();
-
-                        float velAngle = unit.vel.angle();
-
-                        for (int tx = 0; tx < type.mineRange * 2; tx += 8) {
-                            for (int ty = 0; ty < type.mineRange * 2; ty += 8) {
-                                Tile tile = world.tileWorld(unit.x - type.mineRange + tx, unit.y - type.mineRange + ty);
-
-                                if (!unit.validMine(tile)) continue;
-
-                                float angle = unit.angleTo(tile.worldx(), tile.worldy());
-                                Item drop = unit.getMineResult(tile);
-                                Tile best = ores.get(drop);
-
-                                if (best == null) {
-                                    ores.put(drop, tile);
-                                } else {
-                                    float tAngle = unit.angleTo(best.worldx(), best.worldy());
-                                    if (Math.abs(angle - velAngle) < Math.abs(tAngle - velAngle)) {
-                                        ores.put(drop, tile);
-                                    }
-                                }
-                            }
-                        }
-
-
-                        if (unit.mineTile != null) {
-                            Item mine = unit.getMineResult(unit.mineTile);
-                            if (mine == null) {
-                                unit.mineTile = null;
-                                return;
-                            }
-
-                            if (unit.stack.amount >= unit.type.itemCapacity || core.items.get(mine) > Core.settings.getInt("自动挖矿阈值")) {
-                                unit.mineTile = null;
-                            }
-
-                        }
+                        if (unit == null || core == null || player.dead() || !unit.canMine()) return;
 
                         if (unit.stack.amount > 0 && unit.within(core, mineTransferRange)) {
                             Call.transferItemTo(unit, unit.stack.item, unit.stack.amount, unit.x, unit.y, core);
                         }
+                        if (unit.stack.amount >= unit.type.itemCapacity) {
+                            unit.mineTile(null);
+                            return;
+                        }
 
-                        if (unit.stack.amount == 0) {
-                            for (Item item : ores.keys()) {
-                                if (mine(item, core, unit)) break;
+                        ores.clear();
+                        float range = unit.type.mineRange;
+                        float angle = unit.vel.angle();
+                        for (int x = World.toTile(unit.x-range); x <= World.toTile(unit.x+range); x++) {
+                            for (int y = World.toTile(unit.y-range); y <= World.toTile(unit.y+range); y++) {
+                                Tile tile = world.tile(x,y);
+                                if (!unit.validMine(tile)) continue;
+                                Item drop = unit.getMineResult(tile);
+                                Tile best = ores.get(drop);
+                                if (best == null || arc.math.Angles.angleDist(unit.angleTo(tile), angle) <
+                                    arc.math.Angles.angleDist(unit.angleTo(best), angle)) ores.put(drop, tile);
                             }
-                        } else {
-                            mine(unit.stack.item, core, unit);
                         }
-
+                        Item target = leastStocked(ores.keys(), core.items,
+                            unit.stack.amount > 0 ? unit.stack.item : null, settings.getInt("自动挖矿阈值", 1000));
+                        unit.mineTile(target == null ? null : ores.get(target));
                     };
-                }
-
-                public boolean mine(Item item, CoreBlock.CoreBuild core, Unit unit) {
-                    if (core.items.get(item) < Core.settings.getInt("自动挖矿阈值") && item.buildable) {
-                        Tile ore = ores.get(item);
-                        if (ore != null) {
-                            unit.mineTile(ore);
-                            return true;
-                        }
-                    }
-                    return false;
                 }
 
                 @Override
@@ -1041,6 +1015,25 @@ public class ButtonsTable {
                 if (function.draw != null && function.checked) function.draw.run();
             }
         });
+    }
+
+    static boolean sameCargo(int amount, Item cargo, Item drop) {
+        return amount > 0 && drop != null && cargo == drop;
+    }
+
+    static Item leastStocked(Iterable<Item> candidates, mindustry.world.modules.ItemModule stock,
+                             Item cargo, int threshold) {
+        Item best = null;
+        int min = threshold;
+        for (Item item : candidates) {
+            if (!item.buildable || cargo != null && cargo != item) continue;
+            int count = stock.get(item);
+            if (count < min || count == min && best != null && item.id < best.id) {
+                min = count;
+                best = item;
+            }
+        }
+        return best;
     }
 
     public static Unit playerUnit(){
